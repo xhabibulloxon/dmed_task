@@ -25,6 +25,13 @@ class ImageController extends Controller
      */
     public function store(StoreImageRequest $request): JsonResponse
     {
+        abort_if(
+            Image::where('created_at', '>=', now()->startOfDay())->count()
+                >= config('images.daily_upload_limit'),
+            Response::HTTP_TOO_MANY_REQUESTS,
+            'Daily upload limit reached. Try again tomorrow.'
+        );
+
         $upload = $request->file('image');
         $hash = hash_file('sha256', $upload->getRealPath());
 

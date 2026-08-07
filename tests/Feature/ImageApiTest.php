@@ -8,6 +8,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class ImageApiTest extends TestCase
@@ -16,7 +17,7 @@ class ImageApiTest extends TestCase
 
     public function test_guest_browser_request_gets_json_401(): void
     {
-        $this->get('/api/v1/images/1')
+        $this->get('/api/v1/images/'.Str::uuid())
             ->assertUnauthorized()
             ->assertJson(['message' => 'Unauthenticated.']);
     }
@@ -26,9 +27,19 @@ class ImageApiTest extends TestCase
         $user = User::factory()->create();
 
         $this->actingAs($user)
-            ->getJson('/api/v1/images/999')
+            ->getJson('/api/v1/images/'.Str::uuid())
             ->assertNotFound()
             ->assertExactJson(['message' => 'Image not found.']);
+    }
+
+    public function test_non_uuid_image_id_returns_404(): void
+    {
+        $user = User::factory()->create();
+
+        $this->actingAs($user)
+            ->getJson('/api/v1/images/1')
+            ->assertNotFound()
+            ->assertExactJson(['message' => 'Resource not found.']);
     }
 
     public function test_unknown_api_route_returns_friendly_404(): void
@@ -49,11 +60,13 @@ class ImageApiTest extends TestCase
         Storage::fake('private');
         $user = User::factory()->create();
 
-        $this->actingAs($user)
+        $response = $this->actingAs($user)
             ->postJson('/api/v1/images', ['image' => $this->pngUpload()])
             ->assertCreated()
             ->assertJsonPath('data.name', 'photo.png')
             ->assertJsonPath('data.status', 'processed');
+
+        $this->assertTrue(Str::isUuid($response->json('data.id')));
 
         $file = ImageFile::sole();
         Storage::disk('private')->assertExists($file->path);
@@ -203,6 +216,41 @@ class ImageApiTest extends TestCase
             ->assertJsonValidationErrors('image');
     }
 
+    public function test_daily_upload_limit_returns_429(): void
+    {
+        config(['images.daily_upload_limit' => 2]);
+        Storage::fake('private');
+        $user = User::factory()->create();
+
+        $this->actingAs($user)
+            ->postJson('/api/v1/images', ['image' => $this->pngUpload('a.png', 1)])
+            ->assertCreated();
+
+        $this->actingAs($user)
+            ->postJson('/api/v1/images', ['image' => $this->pngUpload('b.png', 2)])
+            ->assertCreated();
+
+        $this->actingAs($user)
+            ->postJson('/api/v1/images', ['image' => $this->pngUpload('c.png', 3)])
+            ->assertTooManyRequests()
+            ->assertJsonPath('message', 'Daily upload limit reached. Try again tomorrow.');
+
+        $this->assertSame(2, Image::count());
+    }
+
+    public function test_daily_upload_limit_ignores_previous_days(): void
+    {
+        config(['images.daily_upload_limit' => 1]);
+        Storage::fake('private');
+        $user = User::factory()->create();
+
+        Image::factory()->create(['created_at' => now()->subDay()]);
+
+        $this->actingAs($user)
+            ->postJson('/api/v1/images', ['image' => $this->pngUpload()])
+            ->assertCreated();
+    }
+
     public function test_index_returns_only_own_images(): void
     {
         Storage::fake('private');
@@ -236,9 +284,12 @@ class ImageApiTest extends TestCase
         return UploadedFile::fake()->createWithContent('noisy.png', ob_get_clean());
     }
 
-    private function pngUpload(string $name = 'photo.png'): UploadedFile
+    private function pngUpload(string $name = 'photo.png', int $seed = 0): UploadedFile
     {
         $image = imagecreatetruecolor(10, 8);
+        imagesetpixel($image, 0, 0, imagecolorallocate(
+            $image, $seed % 256, ($seed * 7) % 256, ($seed * 13) % 256
+        ));
         ob_start();
         imagepng($image);
 
