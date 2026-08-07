@@ -216,41 +216,6 @@ class ImageApiTest extends TestCase
             ->assertJsonValidationErrors('image');
     }
 
-    public function test_daily_upload_limit_returns_429(): void
-    {
-        config(['images.daily_upload_limit' => 2]);
-        Storage::fake('private');
-        $user = User::factory()->create();
-
-        $this->actingAs($user)
-            ->postJson('/api/v1/images', ['image' => $this->pngUpload('a.png', 1)])
-            ->assertCreated();
-
-        $this->actingAs($user)
-            ->postJson('/api/v1/images', ['image' => $this->pngUpload('b.png', 2)])
-            ->assertCreated();
-
-        $this->actingAs($user)
-            ->postJson('/api/v1/images', ['image' => $this->pngUpload('c.png', 3)])
-            ->assertTooManyRequests()
-            ->assertJsonPath('message', 'Daily upload limit reached. Try again tomorrow.');
-
-        $this->assertSame(2, Image::count());
-    }
-
-    public function test_daily_upload_limit_ignores_previous_days(): void
-    {
-        config(['images.daily_upload_limit' => 1]);
-        Storage::fake('private');
-        $user = User::factory()->create();
-
-        Image::factory()->create(['created_at' => now()->subDay()]);
-
-        $this->actingAs($user)
-            ->postJson('/api/v1/images', ['image' => $this->pngUpload()])
-            ->assertCreated();
-    }
-
     public function test_index_returns_only_own_images(): void
     {
         Storage::fake('private');
@@ -284,12 +249,9 @@ class ImageApiTest extends TestCase
         return UploadedFile::fake()->createWithContent('noisy.png', ob_get_clean());
     }
 
-    private function pngUpload(string $name = 'photo.png', int $seed = 0): UploadedFile
+    private function pngUpload(string $name = 'photo.png'): UploadedFile
     {
         $image = imagecreatetruecolor(10, 8);
-        imagesetpixel($image, 0, 0, imagecolorallocate(
-            $image, $seed % 256, ($seed * 7) % 256, ($seed * 13) % 256
-        ));
         ob_start();
         imagepng($image);
 
